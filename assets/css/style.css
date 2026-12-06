@@ -247,3 +247,65 @@ th {
 .modal-box h3 {
   color: var(--maroon-primary);
 }
+/* ===== Login / roles / dashboard extras ===== */
+.hidden { display: none !important; }
+
+.topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.userbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.9rem;
+}
+
+.role-badge {
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+#appView {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.modules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.hint {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  margin-bottom: 0.75rem;
+}
+
+.room-now {
+  font-size: 0.84rem;
+  color: var(--text-dark);
+  min-height: 2.4em;
+}
+
+.room-meta {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+td select {
+  min-width: 9rem;
+}

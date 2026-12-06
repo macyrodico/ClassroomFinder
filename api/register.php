@@ -10,20 +10,35 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $fullName = trim($_POST['full_name'] ?? '');
 $email = strtolower(trim($_POST['email'] ?? ''));
 $role = $_POST['role'] ?? '';
+$password = (string) ($_POST['password'] ?? '');
+$passwordConfirm = (string) ($_POST['password_confirm'] ?? '');
 $dpaAccepted = isset($_POST['dpa_accepted']) && $_POST['dpa_accepted'] === '1';
 
 // Replace '@pup.edu.ph' with your actual institutional domain
 $allowedDomain = '@pup.edu.ph';
 
-if ($fullName === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || !str_ends_with($email, $allowedDomain)) {
+if ($fullName === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || substr($email, -strlen($allowedDomain)) !== $allowedDomain) {
     http_response_code(400);
     echo json_encode(['error' => "Please enter a valid institutional email ending in {$allowedDomain}."]);
     exit;
 }
 
-if (!in_array($role, ['student_leader', 'faculty', 'admin'], true)) {
+// 'admin' can NOT be self-registered. Admins are created in the database / promoted by another admin.
+if (!in_array($role, ['student_leader', 'class_officer', 'faculty'], true)) {
     http_response_code(400);
     echo json_encode(['error' => 'Invalid user role selected.']);
+    exit;
+}
+
+if (strlen($password) < 8) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Password must be at least 8 characters.']);
+    exit;
+}
+
+if ($password !== $passwordConfirm) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Passwords do not match.']);
     exit;
 }
 
@@ -33,12 +48,23 @@ if (!$dpaAccepted) {
     exit;
 }
 
-$idPhotoPath = null;
+// Check duplicate BEFORE saving any file
+$dup = $pdo->prepare('SELECT id FROM users WHERE email = :email LIMIT 1');
+$dup->execute([':email' => $email]);
+if ($dup->fetch()) {
+    http_response_code(409);
+    echo json_encode(['error' => 'That institutional email is already registered.']);
+    exit;
+}
 
-if ($role === 'student_leader') {
+$idPhotoPath = null;
+$savedFile = null;
+
+// Student leaders and class officers are students, so a photo ID is required
+if (in_array($role, ['student_leader', 'class_officer'], true)) {
     if (!isset($_FILES['id_photo']) || $_FILES['id_photo']['error'] !== UPLOAD_ERR_OK) {
         http_response_code(400);
-        echo json_encode(['error' => 'Student Leader photo ID upload is required.']);
+        echo json_encode(['error' => 'A photo ID upload (JPG/PNG, max 3 MB) is required for students.']);
         exit;
     }
 
@@ -55,7 +81,7 @@ if ($role === 'student_leader') {
 
     if (!isset($allowedMimes[$mime])) {
         http_response_code(400);
-        echo json_encode(['error' => 'Only JPG and PNG images are allowed for Student Leader IDs.']);
+        echo json_encode(['error' => 'Only JPG and PNG images are allowed for photo IDs.']);
         exit;
     }
 
@@ -74,26 +100,33 @@ if ($role === 'student_leader') {
     }
 
     $idPhotoPath = 'uploads/ids/' . $filename;
+    $savedFile = $destination;
 }
+
+// Faculty accounts unlock CSV seeding, so they wait for admin approval. Students are active immediately.
+$isActive = $role === 'faculty' ? 0 : 1;
 
 try {
     $stmt = $pdo->prepare(
-        'INSERT INTO users (full_name, email, role, id_photo_path, dpa_accepted)
-         VALUES (:full_name, :email, :role, :id_photo_path, :dpa_accepted)'
+        'INSERT INTO users (full_name, email, password_hash, role, id_photo_path, dpa_accepted, is_active)
+         VALUES (:full_name, :email, :password_hash, :role, :id_photo_path, 1, :is_active)'
     );
     $stmt->execute([
         ':full_name' => $fullName,
         ':email' => $email,
+        ':password_hash' => password_hash($password, PASSWORD_DEFAULT),
         ':role' => $role,
         ':id_photo_path' => $idPhotoPath,
-        ':dpa_accepted' => 1,
+        ':is_active' => $isActive,
     ]);
 
     echo json_encode([
-        'message' => 'Registration successful.',
-        'user_id' => $pdo->lastInsertId(),
+        'message' => $isActive
+            ? 'Registration successful. You can now log in.'
+            : 'Registration received. A faculty account must be approved by the admin before you can log in.',
     ]);
 } catch (PDOException $e) {
+    if ($savedFile && file_exists($savedFile)) { unlink($savedFile); } // no orphan uploads
     if ($e->getCode() === '23000') {
         http_response_code(409);
         echo json_encode(['error' => 'That institutional email is already registered.']);

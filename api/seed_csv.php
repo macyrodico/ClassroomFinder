@@ -1,5 +1,6 @@
 <?php
-require_once __DIR__ . '/../config/db.php';
+require_once __DIR__ . '/../config/auth.php';
+require_role(['faculty']); // faculty (and admin) only
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);
@@ -28,6 +29,7 @@ if ($handle === false) {
 }
 
 $header = fgetcsv($handle);
+if ($header) { $header[0] = preg_replace('/^\xEF\xBB\xBF/', '', $header[0]); } // strip Excel BOM
 if (!$header || count($header) < 6) {
     fclose($handle);
     http_response_code(400);
@@ -44,13 +46,16 @@ $insertStmt = $pdo->prepare(
     "INSERT INTO schedules (room_id, schedule_date, start_time, end_time, title, source_type, status)
      VALUES (:room_id, :schedule_date, :start_time, :end_time, :title, 'csv_seed', :status)"
 );
-$statusStmt = $pdo->prepare('UPDATE rooms SET status = :status WHERE id = :id');
+$dupCheck = $pdo->prepare(
+    'SELECT id FROM schedules WHERE room_id = :r AND schedule_date = :d AND start_time < :e AND end_time > :s LIMIT 1'
+);
 
 $pdo->beginTransaction();
 
 try {
     while (($row = fgetcsv($handle)) !== false) {
         $rowNum++;
+        if ($row === [null]) { continue; } // blank line
         if (count($row) < 6) {
             $errors[] = "Row {$rowNum}: Incomplete columns.";
             continue;
@@ -66,6 +71,17 @@ try {
             continue;
         }
 
+        // Normalize dates/times (Excel often writes 7:30 or 7:30 AM, which breaks string comparison)
+        $dObj = DateTime::createFromFormat('Y-m-d', $date);
+        $sTs = strtotime($startTime);
+        $eTs = strtotime($endTime);
+        if (!$dObj || $dObj->format('Y-m-d') !== $date || $sTs === false || $eTs === false) {
+            $errors[] = "Row {$rowNum}: Invalid date or time.";
+            continue;
+        }
+        $startTime = date('H:i:s', $sTs);
+        $endTime = date('H:i:s', $eTs);
+
         if ($startTime >= $endTime) {
             $errors[] = "Row {$rowNum}: Start time must be earlier than end time.";
             continue;
@@ -73,6 +89,12 @@ try {
 
         $validStatuses = ['Scheduled', 'Reserved', 'Checked-In'];
         $cleanStatus = in_array($status, $validStatuses, true) ? $status : 'Scheduled';
+
+        $dupCheck->execute([':r' => $room['id'], ':d' => $date, ':s' => $startTime, ':e' => $endTime]);
+        if ($dupCheck->fetch()) {
+            $errors[] = "Row {$rowNum}: Overlaps an existing schedule, skipped.";
+            continue;
+        }
 
         $insertStmt->execute([
             ':room_id' => $room['id'],
@@ -83,10 +105,6 @@ try {
             ':status' => $cleanStatus,
         ]);
 
-        $statusStmt->execute([
-            ':status' => $cleanStatus,
-            ':id' => $room['id'],
-        ]);
 
         $inserted++;
     }
@@ -99,6 +117,7 @@ try {
         'warnings' => $errors,
     ]);
 } catch (Exception $e) {
+    fclose($handle);
     $pdo->rollBack();
     http_response_code(500);
     echo json_encode(['error' => 'CSV import failed: ' . $e->getMessage()]);
