@@ -28,5 +28,5 @@ Faculty/admin can also check in to CSV class schedules and return anyone's equip
 Nothing is stored. On every dashboard load the server looks at today's schedules and the
 current time (Asia/Manila):
 Checked-In > Reserved > Scheduled > Vacant (the highest one covering "now" wins).
-A reservation that is not checked in within 15 minutes of its start is released automatically.
-Check-in opens 15 minutes before the start time. Settings: `config/room_logic.php`.
+A reservation that is not checked in within 10 minutes of its start is released automatically.
+Check-in opens 10 minutes before the start time. Settings: `config/room_logic.php`.
