@@ -309,3 +309,76 @@ th {
 td select {
   min-width: 9rem;
 }
+
+/* ===== v3: grouped rooms, schedule view, verification ===== */
+.floor-title {
+  color: var(--maroon-primary);
+  font-size: 1.05rem;
+  margin: 1.1rem 0 0.6rem;
+}
+
+.floor-title:first-child { margin-top: 0; }
+
+.room-type {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--maroon-accent);
+  background: #f7e6ea;
+  border: 1px solid var(--border-maroon);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  margin-left: 0.4rem;
+}
+
+.room-slots {
+  list-style: none;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  border-top: 1px dashed var(--border-maroon);
+  padding-top: 0.45rem;
+  display: grid;
+  gap: 0.15rem;
+}
+
+.badge-Released { background-color: #7a6a6e; }
+
+.filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.filters-row input,
+.filters-row select {
+  width: auto;
+  min-width: 10rem;
+}
+
+.avail-box {
+  font-size: 0.84rem;
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-maroon);
+  border-radius: 6px;
+  padding: 0.6rem 0.8rem;
+  color: var(--text-dark);
+}
+
+.avail-box ul {
+  margin: 0.3rem 0 0 1.1rem;
+}
+
+.pending-count {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--maroon-highlight);
+  border-radius: 999px;
+  padding: 0.05rem 0.6rem;
+  margin-left: 0.4rem;
+}
+
+.pending-count:empty { display: none; }
+
+tr.released td { color: var(--text-muted); text-decoration: line-through; }

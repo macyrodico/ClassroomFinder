@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 
 let currentUser = null;
 let refreshTimer = null;
+let lastRooms = [];
 
 const ROLE_LABELS = {
   student_leader: 'Student Leader',
@@ -25,12 +26,31 @@ function clearAlert(el) {
   el.className = 'alert';
 }
 
-function getTodayDateString() {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
+function toDateString(d) {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+function getTodayDateString() {
+  return toDateString(new Date());
+}
+
+function shiftDate(dateStr, days) {
+  const d = new Date(`${dateStr}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  return toDateString(d);
+}
+
+// "07:30" -> "7:30 AM"
+function fmtTime(hhmm) {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+}
+
+function roomLabel(room) {
+  return `Room ${room.room_code}${room.room_type ? ` — ${room.room_type}` : ''}`;
 }
 
 // fetch wrapper: never throws on non-JSON/PHP errors, always returns {ok, status, data}
@@ -64,7 +84,6 @@ function applyRole() {
     el.classList.toggle('hidden', !allowed);
   });
 
-  // Reservation form adapts to the role
   const title = { student_leader: 'Reserve a Room — Org Meeting', class_officer: 'Reserve a Room — Class Use', admin: 'Reserve a Room' }[role];
   if (title) $('reserveTitle').textContent = title;
 
@@ -78,6 +97,12 @@ function applyRole() {
     : 'Approval Document (optional — PDF, JPG, PNG, max 5 MB)';
 }
 
+async function refreshAll() {
+  await loadRooms();
+  loadSchedule();
+  refreshAvailability();
+}
+
 function showApp(user) {
   currentUser = user;
   $('authView').classList.add('hidden');
@@ -87,14 +112,15 @@ function showApp(user) {
   $('userRole').textContent = ROLE_LABELS[user.role] || user.role;
   $('borrowerName').textContent = user.full_name;
   $('scheduleDateInput').min = getTodayDateString();
+  $('viewDate').value = getTodayDateString();
 
   applyRole();
-  loadRooms();
+  refreshAll();
   loadEquipmentLogs();
   if (user.role === 'admin') loadUsers();
 
   clearInterval(refreshTimer);
-  refreshTimer = setInterval(loadRooms, 60000); // statuses are time-based, so refresh every minute
+  refreshTimer = setInterval(refreshAll, 60000); // statuses are time-based, so refresh every minute
 }
 
 function handleSignedOut(message) {
@@ -131,9 +157,10 @@ $('logoutBtn').addEventListener('click', async () => {
 });
 
 const roleSelect = $('roleSelect');
-const idPhotoField = $('idPhotoField');
 function syncIdField() {
-  idPhotoField.style.display = ['student_leader', 'class_officer'].includes(roleSelect.value) ? 'grid' : 'none';
+  $('idPhotoLabel').textContent = roleSelect.value === 'faculty'
+    ? 'Faculty ID or Certificate (JPG, PNG or PDF — max 5 MB)'
+    : 'Student ID (JPG, PNG or PDF — max 5 MB)';
 }
 roleSelect.addEventListener('change', syncIdField);
 
@@ -157,73 +184,80 @@ $('registerForm').addEventListener('submit', async (e) => {
   syncIdField();
 });
 
-/* ===================== rooms ===================== */
+/* ===================== rooms dashboard ===================== */
 function roomNowText(room) {
   switch (room.status) {
     case 'Checked-In':
-      return `In use: ${esc(room.current_title)} until ${esc(room.current_end)}`;
+      return `In use: ${esc(room.current_title)} until ${fmtTime(room.current_end)}`;
     case 'Reserved':
-      return `Reserved: ${esc(room.current_title)} until ${esc(room.current_end)} (awaiting check-in)`;
+      return `Reserved: ${esc(room.current_title)} until ${fmtTime(room.current_end)} (awaiting check-in)`;
     case 'Scheduled':
-      return `Class: ${esc(room.current_title)} until ${esc(room.current_end)}`;
+      return `Class: ${esc(room.current_title)} until ${fmtTime(room.current_end)}`;
     default:
       return room.next_title
-        ? `Free until ${esc(room.next_start)} — next: ${esc(room.next_title)}`
+        ? `Free until ${fmtTime(room.next_start)} — next: ${esc(room.next_title)}`
         : 'Free for the rest of today';
   }
 }
 
-async function loadRooms() {
+function slotsHtml(slots) {
+  if (!slots || slots.length === 0) return '';
+  const shown = slots.slice(0, 4).map(
+    (s) => `<li>${fmtTime(s.start)} – ${fmtTime(s.end)} · ${esc(s.title)}</li>`
+  ).join('');
+  const more = slots.length > 4 ? `<li>+${slots.length - 4} more — see Room Bookings below</li>` : '';
+  return `<ul class="room-slots">${shown}${more}</ul>`;
+}
+
+function renderRooms() {
   const grid = $('roomsGrid');
-  const reserveSelect = $('reserveRoomSelect');
-  const equipSelect = $('equipRoomSelect');
-  const alertEl = $('roomsAlert');
-
-  const { ok, data } = await api('api/rooms.php');
-  if (!ok) {
-    if (currentUser) showAlert(alertEl, data.error || 'Could not load rooms from server. Check XAMPP Apache/MySQL.', true);
-    return;
-  }
-  clearAlert(alertEl);
-
-  // keep what the user already picked in the forms while the list refreshes
-  const keepReserve = reserveSelect.value;
-  const keepEquip = equipSelect.value;
+  const busyOnly = $('busyOnly').checked;
+  const rooms = busyOnly ? lastRooms.filter((r) => r.status !== 'Vacant') : lastRooms;
 
   grid.innerHTML = '';
-  reserveSelect.innerHTML = '';
-  equipSelect.innerHTML = '';
-  $('serverTime').textContent = data.server_time || '—';
+  if (rooms.length === 0) {
+    grid.innerHTML = `<p class="hint">${busyOnly ? 'All rooms are vacant right now.' : 'No rooms found.'}</p>`;
+    return;
+  }
 
-  (data.rooms || []).forEach((room) => {
-    const opt = document.createElement('option');
-    opt.value = room.id;
-    opt.textContent = `Room ${room.room_code} — Floor ${room.floor_number}`;
-    reserveSelect.appendChild(opt);
-
-    const opt2 = document.createElement('option');
-    opt2.value = room.room_code;
-    opt2.textContent = `Room ${room.room_code}`;
-    equipSelect.appendChild(opt2);
-
-    const tile = document.createElement('div');
-    tile.className = 'room-tile';
-    tile.innerHTML = `
-      <div class="room-header">
-        <span class="room-code">Room ${esc(room.room_code)}</span>
-        <span class="badge badge-${esc(room.status)}">${esc(room.status)}</span>
-      </div>
-      <div class="room-meta">Floor ${esc(room.floor_number)} • Cap: ${esc(room.capacity)}</div>
-      <div class="room-now">${roomNowText(room)}</div>
-      ${room.checkin_schedule_id
-        ? `<button type="button" class="checkin-btn" data-sid="${esc(room.checkin_schedule_id)}">Check In</button>`
-        : ''}
-    `;
-    grid.appendChild(tile);
+  // keep the order the server sent (floor 1 → 4, then Chemistry Lab)
+  const groups = [];
+  rooms.forEach((room) => {
+    let g = groups.find((x) => x.name === room.category);
+    if (!g) {
+      g = { name: room.category, rooms: [] };
+      groups.push(g);
+    }
+    g.rooms.push(room);
   });
 
-  if (keepReserve) reserveSelect.value = keepReserve;
-  if (keepEquip) equipSelect.value = keepEquip;
+  groups.forEach((g) => {
+    const h = document.createElement('h3');
+    h.className = 'floor-title';
+    h.textContent = g.name;
+    grid.appendChild(h);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'rooms-grid';
+    g.rooms.forEach((room) => {
+      const tile = document.createElement('div');
+      tile.className = 'room-tile';
+      tile.innerHTML = `
+        <div class="room-header">
+          <span class="room-code">Room ${esc(room.room_code)}${room.room_type ? `<span class="room-type">${esc(room.room_type)}</span>` : ''}</span>
+          <span class="badge badge-${esc(room.status)}">${esc(room.status)}</span>
+        </div>
+        ${room.capacity ? `<div class="room-meta">Capacity: ${esc(room.capacity)}</div>` : ''}
+        <div class="room-now">${roomNowText(room)}</div>
+        ${slotsHtml(room.today_slots)}
+        ${room.checkin_schedule_id
+          ? `<button type="button" class="checkin-btn" data-sid="${esc(room.checkin_schedule_id)}">Check In</button>`
+          : ''}
+      `;
+      wrap.appendChild(tile);
+    });
+    grid.appendChild(wrap);
+  });
 
   document.querySelectorAll('.checkin-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -233,11 +267,163 @@ async function loadRooms() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ schedule_id: Number(btn.dataset.sid) }),
       });
-      showAlert(alertEl, r.ok ? r.data.message : (r.data.error || 'Check-in failed.'), !r.ok);
-      loadRooms();
+      showAlert($('roomsAlert'), r.ok ? r.data.message : (r.data.error || 'Check-in failed.'), !r.ok);
+      refreshAll();
     });
   });
 }
+
+function fillSelect(select, rooms, valueKey, labelFn, firstOption) {
+  const keep = select.value;
+  select.innerHTML = firstOption ? `<option value="">${firstOption}</option>` : '';
+  const seen = new Map();
+  rooms.forEach((room) => {
+    let group = seen.get(room.category);
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = room.category;
+      seen.set(room.category, group);
+      select.appendChild(group);
+    }
+    const opt = document.createElement('option');
+    opt.value = room[valueKey];
+    opt.textContent = labelFn(room);
+    group.appendChild(opt);
+  });
+  if (keep) select.value = keep;
+}
+
+async function loadRooms() {
+  const alertEl = $('roomsAlert');
+  const { ok, data } = await api('api/rooms.php');
+  if (!ok) {
+    if (currentUser) showAlert(alertEl, data.error || 'Could not load rooms from server. Check XAMPP Apache/MySQL.', true);
+    return;
+  }
+  if (alertEl.classList.contains('error')) clearAlert(alertEl);
+
+  lastRooms = data.rooms || [];
+  $('serverTime').textContent = data.server_time || '—';
+
+  fillSelect($('reserveRoomSelect'), lastRooms, 'id', roomLabel);
+  fillSelect($('equipRoomSelect'), lastRooms, 'room_code', roomLabel);
+  fillSelect($('viewRoom'), lastRooms, 'id', roomLabel, 'All rooms');
+  renderRooms();
+}
+
+$('busyOnly').addEventListener('change', renderRooms);
+
+/* ===================== bookings by date ===================== */
+async function loadSchedule() {
+  const date = $('viewDate').value || getTodayDateString();
+  const room = $('viewRoom').value;
+  const qs = `date=${encodeURIComponent(date)}${room ? `&room_id=${encodeURIComponent(room)}` : ''}`;
+  const { ok, data } = await api(`api/schedule.php?${qs}`);
+  const body = $('scheduleBody');
+  if (!ok) {
+    body.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#6e1224;">${esc(data.error || 'Could not load bookings.')}</td></tr>`;
+    return;
+  }
+
+  $('scheduleTitle').textContent = `Bookings — ${data.date_label}`;
+  body.innerHTML = '';
+
+  if (data.bookings.length === 0) {
+    body.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-muted);">
+      Nothing is booked ${room ? 'in this room ' : ''}on this date — everything is free.</td></tr>`;
+    return;
+  }
+
+  data.bookings.forEach((b) => {
+    const status = b.released ? 'Released' : b.status;
+    const tr = document.createElement('tr');
+    if (b.released) tr.className = 'released';
+    tr.innerHTML = `
+      <td>Room ${esc(b.room_code)}${b.room_type ? ` <span class="room-type">${esc(b.room_type)}</span>` : ''}</td>
+      <td>${fmtTime(b.start)} – ${fmtTime(b.end)}</td>
+      <td>${esc(b.title)}${b.reserved_by ? `<br><small>by ${esc(b.reserved_by)}</small>` : ''}</td>
+      <td>${esc(b.kind)}</td>
+      <td><span class="badge badge-${esc(status)}">${esc(status)}</span></td>
+    `;
+    body.appendChild(tr);
+  });
+}
+
+$('viewDate').addEventListener('change', loadSchedule);
+$('viewRoom').addEventListener('change', loadSchedule);
+$('viewPrev').addEventListener('click', () => {
+  $('viewDate').value = shiftDate($('viewDate').value || getTodayDateString(), -1);
+  loadSchedule();
+});
+$('viewNext').addEventListener('click', () => {
+  $('viewDate').value = shiftDate($('viewDate').value || getTodayDateString(), 1);
+  loadSchedule();
+});
+$('viewToday').addEventListener('click', () => {
+  $('viewDate').value = getTodayDateString();
+  loadSchedule();
+});
+
+/* ===================== reservation ===================== */
+// Shows what is already booked for the chosen room + date, right inside the form
+async function refreshAvailability() {
+  const box = $('availabilityBox');
+  const roomId = $('reserveRoomSelect').value;
+  const date = $('scheduleDateInput').value;
+  if (!roomId || !date || $('reserveCard').classList.contains('hidden')) {
+    box.classList.add('hidden');
+    return;
+  }
+  const { ok, data } = await api(`api/schedule.php?date=${encodeURIComponent(date)}&room_id=${encodeURIComponent(roomId)}`);
+  if (!ok) {
+    box.classList.add('hidden');
+    return;
+  }
+  const active = data.bookings.filter((b) => !b.released);
+  box.classList.remove('hidden');
+  box.innerHTML = active.length === 0
+    ? `<strong>${esc(data.date_label)}</strong> — this room has no bookings yet. All times are free.`
+    : `<strong>Already booked on ${esc(data.date_label)}:</strong><ul>${active
+        .map((b) => `<li>${fmtTime(b.start)} – ${fmtTime(b.end)} · ${esc(b.title)} (${esc(b.kind)})</li>`)
+        .join('')}</ul>Choose a time outside these slots.`;
+}
+
+$('reserveRoomSelect').addEventListener('change', refreshAvailability);
+$('scheduleDateInput').addEventListener('change', refreshAvailability);
+
+$('reserveForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const alertEl = $('reserveAlert');
+  const formData = new FormData(e.target);
+  const selectedDate = formData.get('schedule_date');
+  const start = formData.get('start_time');
+  const end = formData.get('end_time');
+
+  if (selectedDate < getTodayDateString()) {
+    showAlert(alertEl, 'Past dates cannot be selected for room reservations.', true);
+    return;
+  }
+
+  if (start >= end) {
+    showAlert(alertEl, 'End time must be later than start time.', true);
+    return;
+  }
+
+  const { ok, data } = await api('api/reserve.php', { method: 'POST', body: formData });
+  if (!ok) {
+    showAlert(alertEl, data.error || 'Reservation failed.', true);
+    refreshAvailability(); // someone may have just booked it
+    return;
+  }
+  showAlert(alertEl, data.message, false);
+  e.target.reset();
+  $('scheduleDateInput').min = getTodayDateString();
+
+  // Jump the bookings view to the date just reserved so the new booking is visible right away
+  $('viewDate').value = data.date || selectedDate;
+  $('viewRoom').value = '';
+  refreshAll();
+});
 
 /* ===================== equipment ===================== */
 async function loadEquipmentLogs() {
@@ -311,36 +497,6 @@ $('equipmentForm').addEventListener('submit', async (e) => {
   loadEquipmentLogs();
 });
 
-/* ===================== reservation ===================== */
-$('reserveForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const alertEl = $('reserveAlert');
-  const formData = new FormData(e.target);
-  const selectedDate = formData.get('schedule_date');
-  const start = formData.get('start_time');
-  const end = formData.get('end_time');
-
-  if (selectedDate < getTodayDateString()) {
-    showAlert(alertEl, 'Past dates cannot be selected for room reservations.', true);
-    return;
-  }
-
-  if (start >= end) {
-    showAlert(alertEl, 'End time must be later than start time.', true);
-    return;
-  }
-
-  const { ok, data } = await api('api/reserve.php', { method: 'POST', body: formData });
-  if (!ok) {
-    showAlert(alertEl, data.error || 'Reservation failed.', true);
-    return;
-  }
-  showAlert(alertEl, data.message, false);
-  e.target.reset();
-  $('scheduleDateInput').min = getTodayDateString();
-  loadRooms();
-});
-
 /* ===================== CSV seeding (faculty/admin) ===================== */
 $('csvForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -354,10 +510,12 @@ $('csvForm').addEventListener('submit', async (e) => {
   const warningText = data.warnings && data.warnings.length > 0 ? ` (${data.warnings.join(' ')})` : '';
   showAlert(alertEl, data.message + warningText, false);
   e.target.reset();
-  loadRooms();
+  refreshAll();
 });
 
-/* ===================== user management (admin) ===================== */
+/* ===================== account verification + users (admin) ===================== */
+const STATUS_LABELS = { pending: 'Pending review', verified: 'Verified', rejected: 'Rejected' };
+
 async function loadUsers() {
   const tbody = $('usersTableBody');
   const alertEl = $('usersAlert');
@@ -368,10 +526,24 @@ async function loadUsers() {
   }
   tbody.innerHTML = '';
 
+  const pending = data.users.filter((u) => u.status === 'pending').length;
+  $('pendingCount').textContent = pending > 0 ? `${pending} pending` : '';
+
   data.users.forEach((u) => {
     const isMe = Number(u.id) === Number(data.me);
-    const active = Number(u.is_active) === 1;
     const tr = document.createElement('tr');
+
+    let actions = 'You';
+    if (!isMe) {
+      actions = '';
+      if (u.status !== 'verified') {
+        actions += `<button type="button" class="user-status-btn" data-id="${esc(u.id)}" data-status="verified">Verify</button> `;
+      }
+      if (u.status !== 'rejected') {
+        actions += `<button type="button" class="secondary user-status-btn" data-id="${esc(u.id)}" data-status="rejected">${u.status === 'verified' ? 'Revoke' : 'Reject'}</button>`;
+      }
+    }
+
     tr.innerHTML = `
       <td>${esc(u.full_name)}</td>
       <td>${esc(u.email)}</td>
@@ -382,11 +554,9 @@ async function loadUsers() {
             .join('')}
         </select>
       </td>
-      <td>${active ? 'Active' : '<strong>Pending approval</strong>'}</td>
-      <td>${Number(u.has_id) ? `<a href="api/id_photo.php?user_id=${esc(u.id)}" target="_blank" rel="noopener">View ID</a>` : '—'}</td>
-      <td>${isMe
-        ? 'You'
-        : `<button type="button" class="${active ? 'secondary' : ''} user-active-btn" data-id="${esc(u.id)}" data-active="${active ? 0 : 1}">${active ? 'Deactivate' : 'Approve'}</button>`}</td>
+      <td>${u.status === 'pending' ? `<strong>${STATUS_LABELS.pending}</strong>` : esc(STATUS_LABELS[u.status] || u.status)}</td>
+      <td>${Number(u.has_doc) ? `<a href="api/verification_doc.php?user_id=${esc(u.id)}" target="_blank" rel="noopener">View document</a>` : '—'}</td>
+      <td>${actions}</td>
     `;
     tbody.appendChild(tr);
   });
@@ -403,12 +573,12 @@ async function loadUsers() {
     });
   });
 
-  document.querySelectorAll('.user-active-btn').forEach((btn) => {
+  document.querySelectorAll('.user-status-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const r = await api('api/users.php', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'set_active', user_id: Number(btn.dataset.id), active: Number(btn.dataset.active) }),
+        body: JSON.stringify({ action: 'set_status', user_id: Number(btn.dataset.id), status: btn.dataset.status }),
       });
       showAlert(alertEl, r.ok ? r.data.message : (r.data.error || 'Could not update account.'), !r.ok);
       loadUsers();

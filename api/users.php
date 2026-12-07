@@ -6,8 +6,9 @@ $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
     $stmt = $pdo->query(
-        'SELECT id, full_name, email, role, is_active, (id_photo_path IS NOT NULL) AS has_id, created_at
-         FROM users ORDER BY is_active ASC, created_at DESC'
+        "SELECT id, full_name, email, role, status, (verification_doc_path IS NOT NULL) AS has_doc, created_at
+         FROM users
+         ORDER BY FIELD(status, 'pending', 'rejected', 'verified'), created_at DESC"
     );
     echo json_encode(['users' => $stmt->fetchAll(), 'me' => (int) $admin['id']]);
     exit;
@@ -24,7 +25,7 @@ if ($method === 'POST') {
         exit;
     }
 
-    // Prevents the last admin from locking themselves out
+    // Prevents the admin from locking themselves out
     if ($userId === (int) $admin['id']) {
         http_response_code(400);
         echo json_encode(['error' => 'You cannot change your own role or status.']);
@@ -44,11 +45,18 @@ if ($method === 'POST') {
         exit;
     }
 
-    if ($action === 'set_active') {
-        $active = !empty($data['active']) ? 1 : 0;
-        $stmt = $pdo->prepare('UPDATE users SET is_active = :a WHERE id = :id');
-        $stmt->execute([':a' => $active, ':id' => $userId]);
-        echo json_encode(['message' => $active ? 'Account approved.' : 'Account deactivated.']);
+    if ($action === 'set_status') {
+        $status = $data['status'] ?? '';
+        if (!in_array($status, ['verified', 'rejected'], true)) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Invalid status.']);
+            exit;
+        }
+        $stmt = $pdo->prepare('UPDATE users SET status = :s WHERE id = :id');
+        $stmt->execute([':s' => $status, ':id' => $userId]);
+        echo json_encode(['message' => $status === 'verified'
+            ? 'Account verified. The user can now log in.'
+            : 'Account rejected. The user can no longer log in.']);
         exit;
     }
 

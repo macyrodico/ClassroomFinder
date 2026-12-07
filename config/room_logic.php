@@ -7,8 +7,8 @@
  * A reservation that nobody checked in to within the grace period is released,
  * so the room goes back to Vacant by itself.
  */
-const RESERVATION_GRACE_MINUTES = 10;
-const CHECKIN_EARLY_MINUTES = 10;
+const RESERVATION_GRACE_MINUTES = 15;
+const CHECKIN_EARLY_MINUTES = 15;
 
 function sched_start_ts(array $s): int { return strtotime($s['schedule_date'] . ' ' . $s['start_time']); }
 function sched_end_ts(array $s): int   { return strtotime($s['schedule_date'] . ' ' . $s['end_time']); }
@@ -65,4 +65,10 @@ function can_check_in(array $s, array $user, int $nowTs): bool
         return $privileged || (int) $s['requested_by'] === (int) $user['id'];
     }
     return $privileged; // CSV class schedules: faculty/admin only
+}
+
+/** 24h "HH:MM[:SS]" -> "7:30 AM" */
+function fmt12(string $t): string
+{
+    return date('g:i A', strtotime($t));
 }

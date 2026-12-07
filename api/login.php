@@ -17,7 +17,7 @@ if ($email === '' || $password === '') {
     exit;
 }
 
-$stmt = $pdo->prepare('SELECT id, full_name, email, password_hash, role, is_active FROM users WHERE email = :email');
+$stmt = $pdo->prepare('SELECT id, full_name, email, password_hash, role, status FROM users WHERE email = :email');
 $stmt->execute([':email' => $email]);
 $user = $stmt->fetch();
 
@@ -28,9 +28,15 @@ if (!$user || !password_verify($password, $user['password_hash'])) {
     exit;
 }
 
-if ((int) $user['is_active'] !== 1) {
+if ($user['status'] === 'pending') {
     http_response_code(403);
-    echo json_encode(['error' => 'Your account is not active yet. Please wait for the admin to approve it.']);
+    echo json_encode(['error' => 'Your account is still waiting for the admin to verify your ID/certificate. You can log in once it is verified.']);
+    exit;
+}
+
+if ($user['status'] !== 'verified') {
+    http_response_code(403);
+    echo json_encode(['error' => 'Your account could not be verified. Please contact the admin.']);
     exit;
 }
 

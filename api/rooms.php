@@ -13,7 +13,7 @@ $nowTs = time();
 $today = date('Y-m-d', $nowTs);
 
 $rooms = $pdo->query(
-    'SELECT id, room_code, floor_number, capacity FROM rooms ORDER BY floor_number ASC, room_code ASC'
+    'SELECT id, room_code, floor_number, category, room_type, capacity FROM rooms ORDER BY sort_order ASC, room_code ASC'
 )->fetchAll();
 
 $stmt = $pdo->prepare(
@@ -35,10 +35,18 @@ foreach ($rooms as $room) {
     $state = compute_room_state($todays, $nowTs);
 
     $checkinId = null;
+    $slots = [];
     foreach ($todays as $s) {
         if (can_check_in($s, $user, $nowTs)) {
-            $checkinId = (int) $s['id'];
-            break;
+            $checkinId = $checkinId ?? (int) $s['id'];
+        }
+        if (!schedule_is_released($s, $nowTs)) {
+            $slots[] = [
+                'start' => substr($s['start_time'], 0, 5),
+                'end' => substr($s['end_time'], 0, 5),
+                'title' => $s['title'],
+                'status' => $s['status'],
+            ];
         }
     }
 
@@ -48,7 +56,8 @@ foreach ($rooms as $room) {
     $room['next_title'] = $state['next']['title'] ?? null;
     $room['next_start'] = $state['next'] ? substr($state['next']['start_time'], 0, 5) : null;
     $room['checkin_schedule_id'] = $checkinId;
+    $room['today_slots'] = $slots; // every active booking today, so nothing is hidden
     $out[] = $room;
 }
 
-echo json_encode(['rooms' => $out, 'server_time' => date('H:i', $nowTs)]);
+echo json_encode(['rooms' => $out, 'server_time' => date('g:i A', $nowTs)]);

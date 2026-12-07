@@ -57,73 +57,63 @@ if ($dup->fetch()) {
     exit;
 }
 
-$idPhotoPath = null;
-$savedFile = null;
-
-// Student leaders and class officers are students, so a photo ID is required
-if (in_array($role, ['student_leader', 'class_officer'], true)) {
-    if (!isset($_FILES['id_photo']) || $_FILES['id_photo']['error'] !== UPLOAD_ERR_OK) {
-        http_response_code(400);
-        echo json_encode(['error' => 'A photo ID upload (JPG/PNG, max 3 MB) is required for students.']);
-        exit;
-    }
-
-    $maxBytes = 3 * 1024 * 1024; // 3 MB
-    if ($_FILES['id_photo']['size'] > $maxBytes) {
-        http_response_code(400);
-        echo json_encode(['error' => 'Photo ID must be 3 MB or smaller.']);
-        exit;
-    }
-
-    $finfo = new finfo(FILEINFO_MIME_TYPE);
-    $mime = $finfo->file($_FILES['id_photo']['tmp_name']);
-    $allowedMimes = ['image/jpeg' => 'jpg', 'image/png' => 'png'];
-
-    if (!isset($allowedMimes[$mime])) {
-        http_response_code(400);
-        echo json_encode(['error' => 'Only JPG and PNG images are allowed for photo IDs.']);
-        exit;
-    }
-
-    $uploadDir = __DIR__ . '/../uploads/ids/';
-    if (!is_dir($uploadDir)) {
-        mkdir($uploadDir, 0775, true);
-    }
-
-    $filename = 'id_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $allowedMimes[$mime];
-    $destination = $uploadDir . $filename;
-
-    if (!move_uploaded_file($_FILES['id_photo']['tmp_name'], $destination)) {
-        http_response_code(500);
-        echo json_encode(['error' => 'Failed to save uploaded ID photo.']);
-        exit;
-    }
-
-    $idPhotoPath = 'uploads/ids/' . $filename;
-    $savedFile = $destination;
+// EVERY role must upload proof for the admin to review: a student ID, or a faculty ID / certificate
+if (!isset($_FILES['verification_doc']) || $_FILES['verification_doc']['error'] !== UPLOAD_ERR_OK) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Please upload your ID or certificate (JPG, PNG or PDF, max 5 MB) so the admin can verify you.']);
+    exit;
 }
 
-// Faculty accounts unlock CSV seeding, so they wait for admin approval. Students are active immediately.
-$isActive = $role === 'faculty' ? 0 : 1;
+$maxBytes = 5 * 1024 * 1024; // 5 MB
+if ($_FILES['verification_doc']['size'] > $maxBytes) {
+    http_response_code(400);
+    echo json_encode(['error' => 'The ID/certificate file must be 5 MB or smaller.']);
+    exit;
+}
+
+$finfo = new finfo(FILEINFO_MIME_TYPE);
+$mime = $finfo->file($_FILES['verification_doc']['tmp_name']);
+$allowedMimes = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'application/pdf' => 'pdf'];
+
+if (!isset($allowedMimes[$mime])) {
+    http_response_code(400);
+    echo json_encode(['error' => 'Only JPG, PNG and PDF files are allowed.']);
+    exit;
+}
+
+$uploadDir = __DIR__ . '/../uploads/ids/';
+if (!is_dir($uploadDir)) {
+    mkdir($uploadDir, 0775, true);
+}
+
+$filename = 'id_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $allowedMimes[$mime];
+$destination = $uploadDir . $filename;
+
+if (!move_uploaded_file($_FILES['verification_doc']['tmp_name'], $destination)) {
+    http_response_code(500);
+    echo json_encode(['error' => 'Failed to save the uploaded file.']);
+    exit;
+}
+
+$idPhotoPath = 'uploads/ids/' . $filename;
+$savedFile = $destination;
 
 try {
     $stmt = $pdo->prepare(
-        'INSERT INTO users (full_name, email, password_hash, role, id_photo_path, dpa_accepted, is_active)
-         VALUES (:full_name, :email, :password_hash, :role, :id_photo_path, 1, :is_active)'
+        'INSERT INTO users (full_name, email, password_hash, role, verification_doc_path, dpa_accepted, status)
+         VALUES (:full_name, :email, :password_hash, :role, :doc_path, 1, :status)'
     );
     $stmt->execute([
         ':full_name' => $fullName,
         ':email' => $email,
         ':password_hash' => password_hash($password, PASSWORD_DEFAULT),
         ':role' => $role,
-        ':id_photo_path' => $idPhotoPath,
-        ':is_active' => $isActive,
+        ':doc_path' => $idPhotoPath,
+        ':status' => 'pending',
     ]);
 
     echo json_encode([
-        'message' => $isActive
-            ? 'Registration successful. You can now log in.'
-            : 'Registration received. A faculty account must be approved by the admin before you can log in.',
+        'message' => 'Registration received. The admin will review your ID/certificate. You can log in once your account is verified.',
     ]);
 } catch (PDOException $e) {
     if ($savedFile && file_exists($savedFile)) { unlink($savedFile); } // no orphan uploads
@@ -132,6 +122,6 @@ try {
         echo json_encode(['error' => 'That institutional email is already registered.']);
     } else {
         http_response_code(500);
-        echo json_encode(['error' => 'Could not save user record.']);
+        echo json_encode(['error' => db_error_message($e)]);
     }
 }

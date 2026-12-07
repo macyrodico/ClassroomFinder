@@ -1,4 +1,4 @@
-# Classroom Finder (v2: login + roles + calculated room status)
+# Classroom Finder (v3: verification, bookings by date, real room list)
 
 ## Setup (XAMPP)
 1. Copy this folder to `htdocs/classroom-finder`.
@@ -21,12 +21,23 @@ and paste the result into `users.password_hash` for that row in phpMyAdmin.
 | CSV schedule seeding            | | | yes | yes |
 | User management, view IDs       | | | | yes |
 
-Faculty accounts must be approved by the admin before they can log in.
+## Account verification
+Every new account (student leader, class officer, faculty) uploads an ID or certificate (JPG/PNG/PDF)
+and starts as **pending**. The admin opens the document under *Account Verification & Users*,
+then **Verify**s or **Reject**s it. Only verified accounts can log in.
+
 Faculty/admin can also check in to CSV class schedules and return anyone's equipment.
 
 ## How room status works
 Nothing is stored. On every dashboard load the server looks at today's schedules and the
 current time (Asia/Manila):
 Checked-In > Reserved > Scheduled > Vacant (the highest one covering "now" wins).
-A reservation that is not checked in within 10 minutes of its start is released automatically.
-Check-in opens 10 minutes before the start time. Settings: `config/room_logic.php`.
+A reservation that is not checked in within 15 minutes of its start is released automatically.
+Check-in opens 15 minutes before the start time. Settings: `config/room_logic.php`.
+
+## Seeing what is booked
+- Dashboard tiles are grouped by floor (and Chemistry Lab) and list every booking for today.
+  Tick *Show only rooms that are not vacant* to hide free rooms.
+- *Room Bookings by Date* shows every booking on any date, for all rooms or one room.
+- The reservation form shows what is already booked for the chosen room + date before you submit.
+- The server still blocks overlapping bookings, so double booking is impossible even if two people submit at once.

@@ -26,10 +26,10 @@ function current_user(): ?array
     $cached = null;
     $uid = (int) ($_SESSION['uid'] ?? 0);
     if ($uid > 0) {
-        $stmt = $pdo->prepare('SELECT id, full_name, email, role, is_active FROM users WHERE id = :id');
+        $stmt = $pdo->prepare('SELECT id, full_name, email, role, status FROM users WHERE id = :id');
         $stmt->execute([':id' => $uid]);
         $row = $stmt->fetch();
-        if ($row && (int) $row['is_active'] === 1) {
+        if ($row && $row['status'] === 'verified') {
             $cached = $row;
         } else {
             unset($_SESSION['uid']);

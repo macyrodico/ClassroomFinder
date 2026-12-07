@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/auth.php';
+require_once __DIR__ . '/../config/room_logic.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);
@@ -120,9 +121,10 @@ if ($hasDoc) {
     $docExt = $allowedDocs[$mime];
 }
 
-$roomCheck = $pdo->prepare('SELECT id FROM rooms WHERE id = :id');
+$roomCheck = $pdo->prepare('SELECT id, room_code FROM rooms WHERE id = :id');
 $roomCheck->execute([':id' => $roomId]);
-if (!$roomCheck->fetch()) {
+$roomRow = $roomCheck->fetch();
+if (!$roomRow) {
     http_response_code(404);
     echo json_encode(['error' => 'Selected room does not exist.']);
     exit;
@@ -132,26 +134,31 @@ if (!$roomCheck->fetch()) {
 $pdo->beginTransaction();
 $pdo->prepare('SELECT id FROM rooms WHERE id = :id FOR UPDATE')->execute([':id' => $roomId]);
 
+// A reservation nobody checked in to (released after the grace period) no longer blocks the slot
+$grace = RESERVATION_GRACE_MINUTES;
 $conflictStmt = $pdo->prepare(
-    'SELECT id, title, start_time, end_time
+    "SELECT id, title, start_time, end_time
      FROM schedules
      WHERE room_id = :room_id
        AND schedule_date = :schedule_date
        AND start_time < :end_time
-       AND end_time > :start_time'
+       AND end_time > :start_time
+       AND NOT (source_type = 'reservation' AND status = 'Reserved'
+                AND TIMESTAMP(schedule_date, start_time) + INTERVAL {$grace} MINUTE < :now_ts)"
 );
 $conflictStmt->execute([
     ':room_id' => $roomId,
     ':schedule_date' => $date,
     ':start_time' => $startTime,
     ':end_time' => $endTime,
+    ':now_ts' => date('Y-m-d H:i:s'),
 ]);
 
 if ($conflict = $conflictStmt->fetch()) {
     $pdo->rollBack();
     http_response_code(409);
     echo json_encode([
-        'error' => "Conflict with '{$conflict['title']}' (" . substr($conflict['start_time'], 0, 5) . ' - ' . substr($conflict['end_time'], 0, 5) . ').'
+        'error' => "Room {$roomRow['room_code']} is already booked at that time: '{$conflict['title']}' (" . fmt12($conflict['start_time']) . ' - ' . fmt12($conflict['end_time']) . '). Pick another time or room.'
     ]);
     exit;
 }
@@ -191,10 +198,15 @@ try {
     ]);
     $pdo->commit();
 
-    echo json_encode(['message' => 'Room reserved. Remember to check in within 15 minutes of the start time, or the room is released.']);
+    echo json_encode([
+        'message' => "Room {$roomRow['room_code']} reserved for " . fmt12($startTime) . ' - ' . fmt12($endTime)
+            . ' on ' . $d->format('l, F j, Y') . '. Check in within ' . RESERVATION_GRACE_MINUTES
+            . ' minutes of the start time, or the room is released.',
+        'date' => $date,
+    ]);
 } catch (PDOException $e) {
     $pdo->rollBack();
     if ($docFull) { @unlink($docFull); }
     http_response_code(500);
-    echo json_encode(['error' => 'Could not save reservation.']);
+    echo json_encode(['error' => db_error_message($e)]);
 }
